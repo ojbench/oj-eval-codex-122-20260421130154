@@ -5,7 +5,7 @@
 #include <iostream>
 #include <vector>
 
-#include event.h
+#include "event.h"
 
 // Implement the custom notification by delegating to base and appending generator output.
 inline std::string CustomNotifyLateEvent::GetNotification(int n) const {
