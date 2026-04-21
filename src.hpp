@@ -4,6 +4,7 @@
 
 #include <iostream>
 #include <vector>
+#include <utility>
 
 #include "event.h"
 
@@ -24,13 +25,59 @@ class Memo {
   // Simulate hours 1..duration inclusive.
   explicit Memo(int duration) : duration_(duration), current_(0) {
     if (duration_ < 0) duration_ = 0;
+    schedule_.assign(static_cast<size_t>(duration_ + 1), {});
   }
 
   ~Memo() = default;  // does not own events
 
-  // Add an event pointer (not owned).
+  // Add an event pointer (not owned). Pre-schedule its future notifications.
   void AddEvent(const Event* event) {
-    if (event) events_.push_back(event);
+    if (!event) return;
+    // Preserve overall insertion order by pushing occurrences in the order we add events.
+    const int dl = event->GetDeadline();
+    const int now = current_;
+
+    if (auto ne = dynamic_cast<const NormalEvent*>(event)) {
+      (void)ne;
+      if (dl > now && dl <= duration_) {
+        schedule_[dl].push_back({event, 0});
+      }
+      return;
+    }
+
+    if (auto nb = dynamic_cast<const NotifyBeforeEvent*>(event)) {
+      int pre_t = dl - nb->GetNotifyTime() + 1;
+      if (pre_t > now && pre_t >= 1 && pre_t <= duration_) {
+        schedule_[pre_t].push_back({event, 0});
+      }
+      if (dl > now && dl <= duration_) {
+        schedule_[dl].push_back({event, 1});
+      }
+      return;
+    }
+
+    if (auto nl = dynamic_cast<const NotifyLateEvent*>(event)) {
+      // Deadline notification (n=0)
+      if (dl > now && dl <= duration_) {
+        schedule_[dl].push_back({event, 0});
+      }
+      // Late notifications at dl + k*freq for k>=1
+      int freq = nl->GetFrequency();
+      if (freq > 0) {
+        // Find first k so that t = dl + k*freq > now
+        long long k = 1;
+        if (now >= dl) {
+          long long delta = static_cast<long long>(now - dl);
+          k = delta / freq + 1; // smallest k with dl + k*freq > now
+        }
+        for (long long t = static_cast<long long>(dl) + k * freq, n = k; t <= duration_; t += freq, ++n) {
+          if (t > now && t >= 1) {
+            schedule_[static_cast<size_t>(t)].push_back({event, static_cast<int>(n)});
+          }
+        }
+      }
+      return;
+    }
   }
 
   // Advance one hour and emit notifications for this hour.
@@ -38,52 +85,14 @@ class Memo {
     if (current_ >= duration_) return;  // nothing more to simulate
     ++current_;
 
-    for (const Event* e : events_) {
-      if (!e || e->IsComplete()) continue;
-
-      int dl = e->GetDeadline();
-
-      // NormalEvent: notify exactly at deadline (n == 0)
-      if (auto ne = dynamic_cast<const NormalEvent*>(e)) {
-        (void)ne;
-        if (current_ == dl) {
-          std::cout << e->GetNotification(0) << '\n';
+    if (current_ <= duration_) {
+      auto &occurs = schedule_[current_];
+      for (const auto &occ : occurs) {
+        const Event* e = occ.first;
+        int n = occ.second;
+        if (e && !e->IsComplete()) {
+          std::cout << e->GetNotification(n) << '\n';
         }
-        continue;
-      }
-
-      // NotifyBeforeEvent: pre-remind at (deadline - notify_time + 1), and again at deadline
-      if (auto nb = dynamic_cast<const NotifyBeforeEvent*>(e)) {
-        int pre_t = dl - nb->GetNotifyTime() + 1;
-        if (current_ == pre_t) {
-          std::cout << e->GetNotification(0) << '\n';
-          continue;
-        }
-        if (current_ == dl) {
-          std::cout << e->GetNotification(1) << '\n';
-          continue;
-        }
-        continue;
-      }
-
-      // NotifyLateEvent (and CustomNotifyLateEvent):
-      // notify at deadline (n=0), then every frequency hours late (n = delta/freq)
-      if (auto nl = dynamic_cast<const NotifyLateEvent*>(e)) {
-        if (current_ == dl) {
-          std::cout << e->GetNotification(0) << '\n';
-          continue;
-        }
-        if (current_ > dl) {
-          int freq = nl->GetFrequency();
-          if (freq > 0) {
-            int delta = current_ - dl;
-            if (delta % freq == 0) {
-              int n = delta / freq;  // n >= 1
-              std::cout << e->GetNotification(n) << '\n';
-            }
-          }
-        }
-        continue;
       }
     }
   }
@@ -91,7 +100,8 @@ class Memo {
  private:
   int duration_{0};
   int current_{0};
-  std::vector<const Event*> events_{};
+  // schedule_[t] stores list of (event*, n) to notify at hour t
+  std::vector<std::vector<std::pair<const Event*, int>>> schedule_{};
 };
 
 #endif  // SRC_HPP
